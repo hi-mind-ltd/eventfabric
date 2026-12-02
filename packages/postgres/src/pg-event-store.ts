@@ -9,6 +9,7 @@ import type {
 } from "@eventfabric/core";
 import { computeEventHash, streamGenesis, hashesEqual, toSecret } from "@eventfabric/core";
 import type { PgTx } from "./unitofwork/pg-transaction";
+import { assertStorableJson, assertStorableKey, assertStorableText } from "./pg-storable";
 
 /** Postgres's limit on bind parameters in one statement (an Int16 count in the protocol). */
 const MAX_BIND_PARAMS = 65535;
@@ -263,6 +264,22 @@ export class PgEventStore<E extends AnyEvent> implements TamperEvidentEventStore
     const eventCount = params.events.length;
     const newVersion = expectedAggregateVersion + eventCount;
 
+    // Values Postgres can't store fail here, with the field named, before
+    // anything is written (pg-storable.ts); each payload is serialized once
+    // and that string is what the INSERT sends.
+    assertStorableKey("tenantId", tx.tenantId);
+    assertStorableKey("aggregateName", aggregateName);
+    assertStorableKey("aggregateId", aggregateId);
+    assertStorableText("meta.correlationId", params.meta?.correlationId);
+    assertStorableText("meta.causationId", params.meta?.causationId);
+    assertStorableText("outboxTopic", params.outboxTopic);
+    const payloads = params.events.map((evt, i) => {
+      assertStorableKey(`events[${i}].type`, evt.type);
+      const json = JSON.stringify(evt);
+      assertStorableJson(`events[${i}]`, evt, json);
+      return json;
+    });
+
     // Atomic concurrency gate via stream_versions table.
     //
     // INVARIANT (relied on by PgHighWaterMark): every path below writes or
@@ -421,7 +438,7 @@ export class PgEventStore<E extends AnyEvent> implements TamperEvidentEventStore
           base + i + 1,
           evt.type,
           evt.version,
-          JSON.stringify(evt),
+          payloads[i],
           params.meta?.correlationId ?? null,
           params.meta?.causationId ?? null
         );
@@ -635,6 +652,8 @@ export class PgEventStore<E extends AnyEvent> implements TamperEvidentEventStore
   }
 
   async dismiss(tx: PgTx, eventId: string, info?: { reason?: string; by?: string; at?: string }): Promise<void> {
+    assertStorableText("reason", info?.reason);
+    assertStorableText("by", info?.by);
     const at = info?.at ?? new Date().toISOString();
     const args = [tx.tenantId, eventId, at, info?.reason ?? null, info?.by ?? null];
     if (!this.hashFeatureOn) {

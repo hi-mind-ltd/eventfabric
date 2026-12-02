@@ -1,4 +1,4 @@
-import type { PgTx } from "@eventfabric/postgres";
+import { assertStorableKey, assertStorableText, type PgTx } from "@eventfabric/postgres";
 import type { ClaimResult, IdempotencyStore } from "@eventfabric/mediator";
 
 export interface PgIdempotencyStoreOptions {
@@ -37,6 +37,13 @@ export class PgIdempotencyStore implements IdempotencyStore<PgTx> {
     params: { key: string; commandType: string; commandId: string; tenantId?: string; requestHash?: string; principalId?: string }
   ): Promise<ClaimResult> {
     const tenantId = params.tenantId ?? tx.tenantId;
+    // The key often comes from a client (an Idempotency-Key header) and is
+    // indexed: an unstorable one fails here with UnstorableValueError, naming
+    // it, instead of as a database error.
+    assertStorableKey("idempotencyKey", params.key);
+    assertStorableKey("tenantId", tenantId);
+    assertStorableText("commandType", params.commandType);
+    assertStorableText("principalId", params.principalId);
     // Single-statement claim that also recovers from 'failed' rows the
     // watchdog left behind: ON CONFLICT DO UPDATE WHERE status='failed'
     // re-claims a stale terminal slot atomically. INSERT path returns the

@@ -9,7 +9,7 @@ import {
   type CommandHandler,
 } from "@eventfabric/mediator";
 import { PgIdempotencyStore, commandsMigrations } from "../src";
-import { PgUnitOfWork, migrate, type PgTx } from "@eventfabric/postgres";
+import { PgUnitOfWork, UnstorableValueError, migrate, type PgTx } from "@eventfabric/postgres";
 import { endPool } from "./helpers/end-pool";
 
 let container: Awaited<ReturnType<PostgreSqlContainer["start"]>>;
@@ -408,5 +408,26 @@ describe("CommandBus + PgIdempotencyStore", () => {
       `SELECT idempotency_key FROM eventfabric.command_idempotency ORDER BY idempotency_key`
     );
     expect(remaining.rows.map((r: any) => r.idempotency_key)).toEqual(["fresh-row"]);
+  });
+});
+
+describe("PgIdempotencyStore: keys Postgres can't store", () => {
+  it("refuses an over-long or null-character key with UnstorableValueError, claiming nothing", async () => {
+    const store = new PgIdempotencyStore();
+    const claim = (key: string) =>
+      new PgUnitOfWork(pool).withTransaction((tx: PgTx) =>
+        store.claim(tx, { key, commandType: "Deposit", commandId: `cmd-${Math.random()}` })
+      );
+
+    // A client-supplied header far over the btree entry limit.
+    await expect(claim("k".repeat(5000))).rejects.toBeInstanceOf(UnstorableValueError);
+    await expect(claim("k".repeat(5000))).rejects.toMatchObject({ path: "idempotencyKey", reason: "key-too-long" });
+    await expect(claim("key\u0000")).rejects.toMatchObject({ path: "idempotencyKey", reason: "null-character" });
+
+    // None of these keys was claimed (other tests' rows may still be there).
+    const rows = await pool.query(
+      `SELECT count(*)::int AS n FROM eventfabric.command_idempotency WHERE length(idempotency_key) >= 5000 OR idempotency_key LIKE 'key%'`
+    );
+    expect(rows.rows[0].n).toBe(0);
   });
 });

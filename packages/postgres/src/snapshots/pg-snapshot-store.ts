@@ -1,4 +1,5 @@
 import type { PgTx } from "../unitofwork/pg-transaction";
+import { assertStorableJson, assertStorableKey } from "../pg-storable";
 
 export type Snapshot<S> = {
   aggregateName: string;
@@ -54,6 +55,12 @@ export class PgSnapshotStore<SCurrent> {
   }
 
   async save(tx: PgTx, snapshot: Snapshot<SCurrent>): Promise<void> {
+    // Values Postgres can't store fail here, with the field named (pg-storable.ts).
+    assertStorableKey("tenantId", tx.tenantId);
+    assertStorableKey("aggregateName", snapshot.aggregateName);
+    assertStorableKey("aggregateId", snapshot.aggregateId);
+    const state = JSON.stringify(snapshot.state);
+    assertStorableJson("state", snapshot.state, state);
     await tx.client.query(
       `INSERT INTO ${this.tableName}
         (tenant_id, aggregate_name, aggregate_id, aggregate_version, created_at, snapshot_schema_version, state)
@@ -72,7 +79,7 @@ export class PgSnapshotStore<SCurrent> {
         snapshot.aggregateVersion,
         snapshot.createdAt,
         snapshot.snapshotSchemaVersion,
-        JSON.stringify(snapshot.state)
+        state
       ]
     );
   }

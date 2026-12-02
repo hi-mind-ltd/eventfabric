@@ -16,6 +16,17 @@ export type {
 } from "./chain-anchor-sealer";
 export { PgSnapshotStore } from "./snapshots/pg-snapshot-store";
 
+// Checks for values Postgres can't store (null characters, lone surrogates,
+// over-long indexed keys), made before every write.
+export {
+  UnstorableValueError,
+  MAX_KEY_BYTES,
+  assertStorableText,
+  assertStorableKey,
+  assertStorableJson,
+  type UnstorableReason,
+} from "./pg-storable";
+
 export { PgProjectionCheckpointStore } from "./projections/pg-projection-checkpoint-store";
 export { PgCatchUpProjector, createCatchUpProjector } from "./projections/pg-catch-up-projector";
 export { PgHighWaterMark, type PgHighWaterMarkOptions } from "./projections/pg-high-water-mark";
