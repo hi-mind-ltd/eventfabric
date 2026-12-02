@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { computeBackoffMs, sleep, type BackoffOptions } from "../src/resilience/backoff";
 
@@ -164,6 +165,20 @@ describe("backoff", () => {
     it("returns immediately for negative milliseconds", async () => {
       await sleep(-100);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    // Regression: a runner sleeps on one long-lived signal between every empty
+    // poll. Each sleep left its abort listener behind, so they piled up for the
+    // life of the process and CPU and memory climbed until restart.
+    it("takes its abort listener off the signal when it wakes", async () => {
+      const ac = new AbortController();
+      for (let i = 0; i < 50; i++) {
+        const sleeping = sleep(500, ac.signal);
+        vi.advanceTimersByTime(500);
+        await sleeping;
+      }
+
+      expect(getEventListeners(ac.signal, "abort")).toHaveLength(0);
     });
 
     it("can be aborted via AbortSignal", async () => {
