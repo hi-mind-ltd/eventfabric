@@ -1,5 +1,27 @@
 # @eventfabric/postgres
 
+## 0.4.3
+
+### Patch Changes
+
+- e8faffc: Events can be any size again, and one `append()` can carry any number of events.
+
+  - Migration `021_stream_index_without_payload` drops `events_stream_covering_idx`. It copied each event's `payload` (and the other unbounded text columns) into the index, and a btree entry is limited to 2704 bytes, so any event whose stored payload passed that was refused: `index row size … exceeds btree version 4 maximum 2704 for index "events_stream_covering_idx"`. `loadStream` now uses the UNIQUE constraint on `(tenant_id, aggregate_name, aggregate_id, aggregate_version)`, or, on a partitioned table, a plain `events_stream_idx` on the same columns (also what `enablePartitioning` creates now). Reads by stream become an index scan plus a read of each row instead of an index-only scan.
+  - `append()` splits its inserts into chunks under Postgres's 65,535 bind-parameter limit, in the same transaction, so appending more than ~5,400 events (with the hash chain on) or ~6,500 in one call no longer fails.
+
+  On a plain table, 021 is a `DROP INDEX`. On a table that is already partitioned it also builds `events_stream_idx`, which blocks writes to `events` while it builds.
+
+- c974c0c: Values Postgres can't store are refused before the write with `UnstorableValueError`, naming the field, instead of failing inside Postgres partway through a transaction.
+
+  - A null character (U+0000) or a lone UTF-16 surrogate (half an emoji) anywhere in an event's payload, a snapshot's state, an event type, correlation or causation id, outbox topic, dismissal reason or author: Postgres refuses both in jsonb and in text.
+  - An indexed key longer than `MAX_KEY_BYTES` (512 UTF-8 bytes): tenant id, aggregate name and id, event type, and `PgIdempotencyStore`'s idempotency key, which often comes from a client header. Postgres limits an index entry to 2704 bytes.
+
+  Nothing is written when a value is refused: not the event, not the stream's version. The value isn't changed either: an event is a fact the aggregate has already applied, so stripping characters belongs where the text enters the application. `assertStorableText`, `assertStorableKey` and `assertStorableJson` are exported for doing that check yourself.
+
+  `append()` and `PgSnapshotStore.save()` serialize each payload once and send that string, as before.
+
+  - @eventfabric/core@0.4.3
+
 ## 0.4.2
 
 ### Patch Changes
