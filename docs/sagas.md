@@ -711,6 +711,18 @@ createSagaQueueGauges({
 });
 ```
 
+`createSagaQueueGauges` returns a disposer that unregisters both callbacks.
+Wiring the gauges once at startup can ignore it; anything that wires them
+repeatedly — per tenant, or per test — should dispose, or each call leaves
+another live callback behind, holding its closure over the pool and reporting
+on every collection cycle.
+
+```ts
+const disposeGauges = createSagaQueueGauges({ /* ... */ });
+// on shutdown
+disposeGauges();
+```
+
 Two gauges:
 
 - `eventfabric.saga.pending_commands_lag_seconds` — age of the oldest
