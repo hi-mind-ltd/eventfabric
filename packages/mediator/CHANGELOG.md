@@ -1,5 +1,11 @@
 # @eventfabric/mediator
 
+## 0.4.3
+
+### Patch Changes
+
+- @eventfabric/core@0.4.3
+
 ## 0.4.2
 
 ### Patch Changes

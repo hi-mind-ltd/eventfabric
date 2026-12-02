@@ -1,5 +1,16 @@
 # @eventfabric/sagas-postgres
 
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [e8faffc]
+- Updated dependencies [c974c0c]
+  - @eventfabric/postgres@0.4.3
+  - @eventfabric/mediator-postgres@0.4.3
+  - @eventfabric/mediator@0.4.3
+  - @eventfabric/sagas@0.4.3
+
 ## 0.4.2
 
 ### Patch Changes
