@@ -1,4 +1,4 @@
-import type { Meter } from "@opentelemetry/api";
+import type { Meter, ObservableCallback } from "@opentelemetry/api";
 
 export type CommandIdempotencyGaugeOptions = {
   meter: Meter;
@@ -81,8 +81,18 @@ export type CommandIdempotencyGaugeOptions = {
  *   },
  * });
  * ```
+ *
+ * Returns a disposer that unregisters both callbacks. Call it when the
+ * subsystem these gauges describe is torn down — otherwise the callbacks
+ * stay registered for the lifetime of the meter, holding their closure
+ * over `opts` (and so over any pool or store it captures) and reporting
+ * on every collection cycle. Ignoring the return value is fine for the
+ * common case of wiring gauges once at startup; per-tenant or per-test
+ * wiring should dispose, or each call leaves another live callback behind.
  */
-export function createCommandIdempotencyGauges(opts: CommandIdempotencyGaugeOptions): void {
+export function createCommandIdempotencyGauges(
+  opts: CommandIdempotencyGaugeOptions
+): () => void {
   const prefix = opts.metricPrefix ?? "eventfabric.command";
 
   const inFlightGauge = opts.meter.createObservableGauge(
@@ -91,14 +101,15 @@ export function createCommandIdempotencyGauges(opts: CommandIdempotencyGaugeOpti
       description: "Number of rows in eventfabric.command_idempotency with status = 'in_flight'",
     }
   );
-  inFlightGauge.addCallback(async (result) => {
+  const observeInFlight: ObservableCallback = async (result) => {
     try {
       const v = await opts.inFlightCount();
       result.observe(v);
     } catch {
       // Skip this collection cycle on query failure.
     }
-  });
+  };
+  inFlightGauge.addCallback(observeInFlight);
 
   const oldestGauge = opts.meter.createObservableGauge(
     `${prefix}.idempotency_oldest_in_flight_seconds`,
@@ -107,12 +118,21 @@ export function createCommandIdempotencyGauges(opts: CommandIdempotencyGaugeOpti
       unit: "s",
     }
   );
-  oldestGauge.addCallback(async (result) => {
+  const observeOldest: ObservableCallback = async (result) => {
     try {
       const v = await opts.oldestInFlightSeconds();
       result.observe(v);
     } catch {
       // Skip this collection cycle on query failure.
     }
-  });
+  };
+  oldestGauge.addCallback(observeOldest);
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    inFlightGauge.removeCallback(observeInFlight);
+    oldestGauge.removeCallback(observeOldest);
+  };
 }

@@ -132,6 +132,17 @@ slots it claimed or completed are removed, the same as a database row would
 be. A custom store that keeps slots outside the database should implement
 both methods.
 
+Completed slots have no other reason to leave the map, so the store bounds its
+own retention: `maxSlots` (default 10,000) drops the oldest *completed* slots
+once the cap is exceeded, and `cleanup({ olderThan })` prunes by age instead —
+the in-memory counterpart to `PgIdempotencyStore.cleanup`. `in_flight` slots
+are never evicted, since dropping one would let a concurrent duplicate through.
+Losing a completed slot means a later retry with that key re-runs the command
+rather than replaying the first result, the same exposure this store already
+accepts on restart. Pass `maxSlots: Infinity` for unbounded retention, but
+then prune with `cleanup` on a timer or the map grows for as long as the
+process runs.
+
 ## Idempotency, in detail
 
 The default is `idempotency: "required"` — every command must carry an
@@ -298,6 +309,18 @@ createCommandIdempotencyGauges({
     return r.rows[0]?.v ?? 0;
   },
 });
+```
+
+`createCommandIdempotencyGauges` returns a disposer that unregisters both
+callbacks. Wiring the gauges once at startup can ignore it; anything that wires
+them repeatedly — per tenant, or per test — should dispose, or each call leaves
+another live callback behind, holding its closure over the pool and reporting
+on every collection cycle.
+
+```ts
+const disposeGauges = createCommandIdempotencyGauges({ /* ... */ });
+// on shutdown
+disposeGauges();
 ```
 
 The gauge package stays free of `pg` — you supply the queries. Two gauges:

@@ -1,4 +1,4 @@
-import type { Meter } from "@opentelemetry/api";
+import type { Meter, ObservableCallback } from "@opentelemetry/api";
 
 export type SagaQueueGaugeOptions = {
   meter: Meter;
@@ -72,8 +72,16 @@ export type SagaQueueGaugeOptions = {
  *   },
  * });
  * ```
+ *
+ * Returns a disposer that unregisters both callbacks. Call it when the
+ * subsystem these gauges describe is torn down — otherwise the callbacks
+ * stay registered for the lifetime of the meter, holding their closure
+ * over `opts` (and so over any pool or store it captures) and reporting
+ * on every collection cycle. Ignoring the return value is fine for the
+ * common case of wiring gauges once at startup; per-tenant or per-test
+ * wiring should dispose, or each call leaves another live callback behind.
  */
-export function createSagaQueueGauges(opts: SagaQueueGaugeOptions): void {
+export function createSagaQueueGauges(opts: SagaQueueGaugeOptions): () => void {
   const prefix = opts.metricPrefix ?? "eventfabric.saga";
 
   const lagGauge = opts.meter.createObservableGauge(
@@ -83,14 +91,15 @@ export function createSagaQueueGauges(opts: SagaQueueGaugeOptions): void {
       unit: "s",
     }
   );
-  lagGauge.addCallback(async (result) => {
+  const observeLag: ObservableCallback = async (result) => {
     try {
       const v = await opts.pendingCommandsLagSeconds();
       result.observe(v);
     } catch {
       // Skip this collection cycle on query failure.
     }
-  });
+  };
+  lagGauge.addCallback(observeLag);
 
   const overdueGauge = opts.meter.createObservableGauge(
     `${prefix}.scheduled_messages_overdue_count`,
@@ -98,12 +107,21 @@ export function createSagaQueueGauges(opts: SagaQueueGaugeOptions): void {
       description: "Count of pending timers whose fire_at is in the past — alert when persistent",
     }
   );
-  overdueGauge.addCallback(async (result) => {
+  const observeOverdue: ObservableCallback = async (result) => {
     try {
       const v = await opts.overdueScheduledMessagesCount();
       result.observe(v);
     } catch {
       // Skip this collection cycle on query failure.
     }
-  });
+  };
+  overdueGauge.addCallback(observeOverdue);
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    lagGauge.removeCallback(observeLag);
+    overdueGauge.removeCallback(observeOverdue);
+  };
 }

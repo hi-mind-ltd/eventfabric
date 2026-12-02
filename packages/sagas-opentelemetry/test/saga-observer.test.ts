@@ -358,4 +358,44 @@ describe("createSagaQueueGauges", () => {
     )!;
     expect(overdue.dataPoints[0]!.value).toBe(3);
   });
+
+  it("the returned disposer unregisters both callbacks", async () => {
+    let lagCalls = 0;
+    let overdueCalls = 0;
+    const dispose = createSagaQueueGauges({
+      meter: meterProvider.getMeter("test"),
+      pendingCommandsLagSeconds: async () => {
+        lagCalls++;
+        return 1;
+      },
+      overdueScheduledMessagesCount: async () => {
+        overdueCalls++;
+        return 1;
+      },
+    });
+
+    await collectMetrics();
+    expect(lagCalls).toBeGreaterThan(0);
+    expect(overdueCalls).toBeGreaterThan(0);
+
+    dispose();
+    const lagAfterDispose = lagCalls;
+    const overdueAfterDispose = overdueCalls;
+
+    // A further collection cycle must not reach the callbacks: left
+    // registered they would keep their closure over `opts` alive.
+    await collectMetrics();
+    expect(lagCalls).toBe(lagAfterDispose);
+    expect(overdueCalls).toBe(overdueAfterDispose);
+  });
+
+  it("the disposer is safe to call twice", async () => {
+    const dispose = createSagaQueueGauges({
+      meter: meterProvider.getMeter("test"),
+      pendingCommandsLagSeconds: async () => 1,
+      overdueScheduledMessagesCount: async () => 1,
+    });
+    dispose();
+    expect(() => dispose()).not.toThrow();
+  });
 });

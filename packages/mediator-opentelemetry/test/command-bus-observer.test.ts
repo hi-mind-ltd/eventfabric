@@ -268,4 +268,44 @@ describe("createCommandIdempotencyGauges", () => {
     )!;
     expect(oldest.dataPoints[0]!.value).toBe(5);
   });
+
+  it("the returned disposer unregisters both callbacks", async () => {
+    let inFlightCalls = 0;
+    let oldestCalls = 0;
+    const dispose = createCommandIdempotencyGauges({
+      meter: meterProvider.getMeter("test"),
+      inFlightCount: async () => {
+        inFlightCalls++;
+        return 2;
+      },
+      oldestInFlightSeconds: async () => {
+        oldestCalls++;
+        return 5;
+      },
+    });
+
+    await collectMetrics();
+    expect(inFlightCalls).toBeGreaterThan(0);
+    expect(oldestCalls).toBeGreaterThan(0);
+
+    dispose();
+    const inFlightAfterDispose = inFlightCalls;
+    const oldestAfterDispose = oldestCalls;
+
+    // A further collection cycle must not reach the callbacks: left
+    // registered they would keep their closure over `opts` alive.
+    await collectMetrics();
+    expect(inFlightCalls).toBe(inFlightAfterDispose);
+    expect(oldestCalls).toBe(oldestAfterDispose);
+  });
+
+  it("the disposer is safe to call twice", async () => {
+    const dispose = createCommandIdempotencyGauges({
+      meter: meterProvider.getMeter("test"),
+      inFlightCount: async () => 1,
+      oldestInFlightSeconds: async () => 1,
+    });
+    dispose();
+    expect(() => dispose()).not.toThrow();
+  });
 });
