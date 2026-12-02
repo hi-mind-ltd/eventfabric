@@ -251,7 +251,7 @@ to the correct partition automatically.
 | Query | Partition behavior |
 |-------|-------------------|
 | `append()` | Inserts routed to the partition covering the new `global_position` |
-| `loadStream()` | Scans all partitions (stream events may span multiple). The covering index on each partition keeps this fast. |
+| `loadStream()` | Scans all partitions (stream events may span multiple). `events_stream_idx` on each partition keeps this fast. |
 | `loadGlobal()` | Partition pruning — only scans partitions that could contain `global_position > checkpoint` |
 | `loadByGlobalPositions()` | Partition pruning on `IN (...)` list |
 | Catch-up projections | Benefit from pruning (reads forward from checkpoint) |

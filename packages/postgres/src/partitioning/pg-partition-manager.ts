@@ -138,13 +138,15 @@ export class PgPartitionManager {
         CREATE INDEX events_global_idx
           ON ${this.qualifiedTable} (global_position)
       `);
+      // The stream index (migration 021): key columns only. Copying payload
+      // (and the other unbounded text columns) into the index, as the old
+      // events_stream_covering_idx did, refused any event whose stored
+      // payload passed the btree entry limit of 2704 bytes.
       await client.query(`DROP INDEX IF EXISTS ${this.schema}.events_stream_covering_idx`);
+      await client.query(`DROP INDEX IF EXISTS ${this.schema}.events_stream_idx`);
       await client.query(`
-        CREATE INDEX events_stream_covering_idx
+        CREATE INDEX events_stream_idx
           ON ${this.qualifiedTable} (tenant_id, aggregate_name, aggregate_id, aggregate_version)
-          INCLUDE (event_id, type, version, payload, occurred_at,
-                   dismissed_at, dismissed_reason, dismissed_by,
-                   correlation_id, causation_id)
       `);
 
       // Reassign sequence ownership to the partitioned table

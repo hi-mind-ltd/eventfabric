@@ -32,6 +32,7 @@ Run this before any migration. Migration `001_init.sql` includes this statement.
 | `015_event_hash_chain.sql`      | Tamper-evidence (opt-in per aggregate): adds `events.event_hash`, `stream_versions.head_hash`, and the `event_chain_anchors` + `event_chain_anchor_members` tables. Dormant unless a `hashChain.secret` is configured. See [Tamper Evidence](./tamper-evidence.md). |
 | `016_projection_dead_letters.sql` | `eventfabric.projection_dead_letters` table: events the `ProjectionDaemon` gave up on after `maxAttempts` |
 | `019_outbox_dead_letter_reason.sql` | Adds `reason` to `eventfabric.outbox_dead_letters` |
+| `021_stream_index_without_payload.sql` | Drops `events_stream_covering_idx`, which copied `payload` into the index and so refused events whose stored payload passed the 2704-byte btree entry limit. The UNIQUE constraint serves stream reads; on a partitioned table (no UNIQUE constraint) a plain `events_stream_idx` is created |
 
 ### Mediator extension (shipped by `@eventfabric/mediator-postgres`)
 
@@ -124,7 +125,9 @@ The following UNIQUE constraints are created by `001_init.sql` but **dropped by 
 
 | Index name                      | Columns                                                    | Purpose                                                          |
 | ------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------- |
-| `events_stream_covering_idx` (006) | `(aggregate_name, aggregate_id, aggregate_version)` INCLUDE `(event_id, type, version, payload, occurred_at, dismissed_at, dismissed_reason, dismissed_by, correlation_id, causation_id)` | **Covering index** for `loadStream`. Enables index-only scans — no heap access for the most common read path. Replaces the original `events_stream_idx`. |
+| `events_tenant_aggregate_version_key` (008) | `(tenant_id, aggregate_name, aggregate_id, aggregate_version)`, UNIQUE | Serves `loadStream` on a plain table (an index scan, then the rows from the table). |
+| `events_stream_idx` (021, partitioned tables only) | `(tenant_id, aggregate_name, aggregate_id, aggregate_version)` | Serves `loadStream` once partitioning has dropped the UNIQUE constraint. |
+| ~~`events_stream_covering_idx`~~ (006/008, dropped by 021) | key columns INCLUDE `payload` and the other event columns | Was an index-only scan for `loadStream`, but a btree entry is limited to 2704 bytes, so any event whose stored payload passed that was refused (`index row size … exceeds btree version 4 maximum 2704`). |
 | `events_global_idx`             | `(global_position)`                                        | Fast global position reads (`loadGlobal`). Covers the query `WHERE global_position > $1 ORDER BY global_position ASC LIMIT $2`. |
 
 ---

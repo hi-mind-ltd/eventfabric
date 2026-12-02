@@ -42,6 +42,7 @@ describe("migrate() — fresh database", () => {
       "015_event_hash_chain",
       "016_projection_dead_letters",
       "019_outbox_dead_letter_reason",
+      "021_stream_index_without_payload",
     ]);
     expect(result.partitioned).toBe(false);
   });
@@ -158,6 +159,7 @@ describe("migrate() — partitioning from scratch", () => {
       "015_event_hash_chain",
       "016_projection_dead_letters",
       "019_outbox_dead_letter_reason",
+      "021_stream_index_without_payload",
       "007_partitioning",
     ]);
     expect(result.partitioned).toBe(true);
@@ -483,6 +485,7 @@ describe("migrate() — concurrent callers", () => {
         "015_event_hash_chain",
         "016_projection_dead_letters",
         "019_outbox_dead_letter_reason",
+        "021_stream_index_without_payload",
         "007_partitioning",
       ])
     );

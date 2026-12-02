@@ -10,6 +10,9 @@ import type {
 import { computeEventHash, streamGenesis, hashesEqual, toSecret } from "@eventfabric/core";
 import type { PgTx } from "./unitofwork/pg-transaction";
 
+/** Postgres's limit on bind parameters in one statement (an Int16 count in the protocol). */
+const MAX_BIND_PARAMS = 65535;
+
 export class ConcurrencyError extends Error {
   constructor(message: string) { super(message); this.name = "ConcurrencyError"; }
 }
@@ -392,57 +395,71 @@ export class PgEventStore<E extends AnyEvent> implements TamperEvidentEventStore
       }
     }
 
-    // Build and insert events
-    const values: any[] = [];
+    // Build and insert events, in chunks: one statement may carry at most
+    // MAX_BIND_PARAMS parameters, so a single INSERT of every row refused an
+    // append of more than ~5,400 events (12 per row) or ~6,500 (10 per row).
+    // The chunks run in the same transaction, in order, so the append is
+    // still all-or-nothing and `appended` keeps the events' order.
     const perRow = this.hashFeatureOn ? 12 : 10;
-    const rowsSql = params.events.map((evt, i) => {
-      const idx = i * perRow;
-      values.push(
-        eventIds[i],
-        tenantId,
-        aggregateName,
-        aggregateId,
-        base + i + 1,
-        evt.type,
-        evt.version,
-        JSON.stringify(evt),
-        params.meta?.correlationId ?? null,
-        params.meta?.causationId ?? null
-      );
-      if (this.hashFeatureOn) {
-        values.push(eventHashes[i], chainedWrite ? occurredAt : null);
-        return `($${idx+1}::uuid,$${idx+2},$${idx+3},$${idx+4},$${idx+5},$${idx+6},$${idx+7},$${idx+8}::jsonb,COALESCE($${idx+12}::timestamptz, now()),$${idx+9},$${idx+10},$${idx+11})`;
-      }
-      return `($${idx+1}::uuid,$${idx+2},$${idx+3},$${idx+4},$${idx+5},$${idx+6},$${idx+7},$${idx+8}::jsonb,now(),$${idx+9},$${idx+10})`;
-    }).join(",");
-
     const columns = this.hashFeatureOn
       ? "(event_id, tenant_id, aggregate_name, aggregate_id, aggregate_version, type, version, payload, occurred_at, correlation_id, causation_id, event_hash)"
       : "(event_id, tenant_id, aggregate_name, aggregate_id, aggregate_version, type, version, payload, occurred_at, correlation_id, causation_id)";
+    const rowsPerInsert = Math.floor(MAX_BIND_PARAMS / perRow);
 
-    const ins = await tx.client.query(
-      `INSERT INTO ${this.eventsTable}
-        ${columns}
-       VALUES ${rowsSql}
-       RETURNING global_position, event_id, tenant_id, aggregate_name, aggregate_id, aggregate_version, type, version, payload, occurred_at,
-                 dismissed_at, dismissed_reason, dismissed_by, correlation_id, causation_id`,
-      values
-    );
+    const appended: EventEnvelope<E>[] = [];
+    for (let start = 0; start < params.events.length; start += rowsPerInsert) {
+      const chunk = params.events.slice(start, start + rowsPerInsert);
+      const values: any[] = [];
+      const rowsSql = chunk.map((evt, j) => {
+        const i = start + j;
+        const idx = j * perRow;
+        values.push(
+          eventIds[i],
+          tenantId,
+          aggregateName,
+          aggregateId,
+          base + i + 1,
+          evt.type,
+          evt.version,
+          JSON.stringify(evt),
+          params.meta?.correlationId ?? null,
+          params.meta?.causationId ?? null
+        );
+        if (this.hashFeatureOn) {
+          values.push(eventHashes[i], chainedWrite ? occurredAt : null);
+          return `($${idx+1}::uuid,$${idx+2},$${idx+3},$${idx+4},$${idx+5},$${idx+6},$${idx+7},$${idx+8}::jsonb,COALESCE($${idx+12}::timestamptz, now()),$${idx+9},$${idx+10},$${idx+11})`;
+        }
+        return `($${idx+1}::uuid,$${idx+2},$${idx+3},$${idx+4},$${idx+5},$${idx+6},$${idx+7},$${idx+8}::jsonb,now(),$${idx+9},$${idx+10})`;
+      }).join(",");
 
-    const appended = ins.rows.map((r) => this.mapRow(r));
+      const ins = await tx.client.query(
+        `INSERT INTO ${this.eventsTable}
+          ${columns}
+         VALUES ${rowsSql}
+         RETURNING global_position, event_id, tenant_id, aggregate_name, aggregate_id, aggregate_version, type, version, payload, occurred_at,
+                   dismissed_at, dismissed_reason, dismissed_by, correlation_id, causation_id`,
+        values
+      );
+      for (const r of ins.rows) appended.push(this.mapRow(r));
+    }
 
     if (params.enqueueOutbox) {
       const topic = params.outboxTopic ?? null;
       const gps = appended.map((env) => env.globalPosition.toString());
-      const tenantParamIndex = gps.length + 1;
-      const topicParamIndex = gps.length + 2;
-      const valuesSql2 = gps.map((_, i) => `($${i+1}, $${tenantParamIndex}, $${topicParamIndex})`).join(",");
-      await tx.client.query(
-        `INSERT INTO ${this.outboxTable} (global_position, tenant_id, topic)
-         VALUES ${valuesSql2}
-         ON CONFLICT (global_position) DO NOTHING`,
-        [...gps, tenantId, topic]
-      );
+      // One parameter per row plus the shared tenant and topic.
+      const outboxRowsPerInsert = MAX_BIND_PARAMS - 2;
+      for (let start = 0; start < gps.length; start += outboxRowsPerInsert) {
+        const chunk = gps.slice(start, start + outboxRowsPerInsert);
+        const tenantParamIndex = chunk.length + 1;
+        const topicParamIndex = chunk.length + 2;
+        const valuesSql2 = chunk.map((_, i) => `($${i+1}, $${tenantParamIndex}, $${topicParamIndex})`).join(",");
+        await tx.client.query(
+          `INSERT INTO ${this.outboxTable} (global_position, tenant_id, topic)
+           VALUES ${valuesSql2}
+           ON CONFLICT (global_position) DO NOTHING`,
+          [...chunk, tenantId, topic]
+        );
+      }
     }
 
     return { appended, nextAggregateVersion: newVersion };
@@ -552,8 +569,9 @@ export class PgEventStore<E extends AnyEvent> implements TamperEvidentEventStore
     const tenantFilter = p.allTenants ? null : p.tenantId ?? tx.tenantId;
     // Tenant filter lives in the SQL (not post-filtered in JS) so the
     // catch-up projector can read a batch of one tenant's events without
-    // pulling other tenants' rows over the wire. Index
-    // `events_stream_covering_idx` leads with tenant_id.
+    // pulling other tenants' rows over the wire. The stream index
+    // (events_tenant_aggregate_version_key, or events_stream_idx when
+    // partitioned) leads with tenant_id.
     const res = await tx.client.query(
       `SELECT global_position, event_id, tenant_id, aggregate_name, aggregate_id, aggregate_version, type, version, payload, occurred_at,
               dismissed_at, dismissed_reason, dismissed_by, correlation_id, causation_id

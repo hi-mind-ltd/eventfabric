@@ -138,29 +138,83 @@ describe("Performance optimizations", () => {
     });
   });
 
-  describe("3. Covering index for loadStream", () => {
-    it("covering index exists and includes payload columns", async () => {
-      const result = await pool.query(`
-        SELECT indexname, indexdef
-        FROM pg_indexes
-        WHERE schemaname = 'eventfabric'
-          AND tablename = 'events'
+  describe("3. Stream index for loadStream", () => {
+    it("no index copies the payload; the unique constraint serves stream reads (migration 021)", async () => {
+      const covering = await pool.query(`
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = 'eventfabric' AND tablename = 'events'
           AND indexname = 'events_stream_covering_idx'
       `);
-      expect(result.rowCount).toBe(1);
-      const indexDef = result.rows[0].indexdef.toLowerCase();
+      expect(covering.rowCount).toBe(0);
 
-      // Key columns
-      expect(indexDef).toContain("aggregate_name");
-      expect(indexDef).toContain("aggregate_id");
-      expect(indexDef).toContain("aggregate_version");
+      const withPayload = await pool.query(`
+        SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'eventfabric' AND tablename = 'events'
+          AND indexdef ILIKE '%payload%'
+      `);
+      expect(withPayload.rows).toEqual([]);
 
-      // INCLUDE columns
-      expect(indexDef).toContain("include");
-      expect(indexDef).toContain("payload");
-      expect(indexDef).toContain("event_id");
-      expect(indexDef).toContain("occurred_at");
+      const stream = await pool.query(`
+        SELECT indexdef FROM pg_indexes
+        WHERE schemaname = 'eventfabric' AND tablename = 'events'
+          AND indexname = 'events_tenant_aggregate_version_key'
+      `);
+      expect(stream.rowCount).toBe(1);
+      expect(stream.rows[0].indexdef.toLowerCase()).toContain("(tenant_id, aggregate_name, aggregate_id, aggregate_version)");
     });
+
+    it("appends and loads an event whose payload is far over the btree entry limit", async () => {
+      const uow = new PgUnitOfWork(pool);
+      const store = new PgEventStore<E>();
+      // Random hex barely compresses, so the stored payload stays ~40 KB:
+      // over the 2704-byte btree limit the old covering index enforced.
+      const big = Array.from({ length: 1250 }, () => Math.random().toString(16).slice(2, 34).padEnd(32, "0")).join("");
+
+      await uow.withTransaction(async (tx) => {
+        await store.append(tx, {
+          aggregateName: "Big",
+          aggregateId: "big-1",
+          expectedAggregateVersion: 0,
+          events: [{ type: "Described", version: 1, description: big } as unknown as E]
+        });
+      });
+
+      const size = await pool.query(
+        `SELECT pg_column_size(payload) AS bytes FROM eventfabric.events WHERE aggregate_name = 'Big' AND aggregate_id = 'big-1'`
+      );
+      expect(Number(size.rows[0].bytes)).toBeGreaterThan(2704);
+
+      const loaded = await uow.withTransaction((tx) =>
+        store.loadStream(tx, { aggregateName: "Big", aggregateId: "big-1" })
+      );
+      expect(loaded).toHaveLength(1);
+      expect((loaded[0]!.payload as any).description).toBe(big);
+    });
+
+    it("appends more events in one call than one INSERT can carry, in order, with the outbox", async () => {
+      const uow = new PgUnitOfWork(pool);
+      const store = new PgEventStore<E>();
+      const count = 7000; // 10 parameters each: one INSERT would need 70,000 (limit 65,535)
+
+      const { appended } = await uow.withTransaction((tx) =>
+        store.append(tx, {
+          aggregateName: "Bulk",
+          aggregateId: "bulk-1",
+          expectedAggregateVersion: 0,
+          events: Array.from({ length: count }, (_, n) => ({ type: "Tick", version: 1, n }) as E),
+          enqueueOutbox: true,
+        })
+      );
+      expect(appended).toHaveLength(count);
+      expect(appended.map((e) => e.aggregateVersion)).toEqual(Array.from({ length: count }, (_, n) => n + 1));
+      expect(appended.map((e) => (e.payload as any).n)).toEqual(Array.from({ length: count }, (_, n) => n));
+
+      const outbox = await pool.query(
+        `SELECT count(*)::int AS n FROM eventfabric.outbox WHERE global_position = ANY($1::bigint[])`,
+        [appended.map((e) => e.globalPosition.toString())]
+      );
+      expect(outbox.rows[0].n).toBe(count);
+    }, 60000);
 
     it("loadStream can use the covering index (index-only scan)", async () => {
       const uow = new PgUnitOfWork(pool);

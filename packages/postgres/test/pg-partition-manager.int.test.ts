@@ -137,27 +137,47 @@ describe("PgPartitionManager", () => {
     expect(all.length).toBeGreaterThanOrEqual(101);
   });
 
-  it("covering index exists on the partitioned table", async () => {
+  it("the stream index exists on the partitioned table, without the payload", async () => {
     const result = await pool.query(`
       SELECT indexname, indexdef
       FROM pg_indexes
       WHERE schemaname = 'eventfabric'
         AND tablename = 'events'
-        AND indexname = 'events_stream_covering_idx'
+        AND indexname = 'events_stream_idx'
     `);
     // Parent-level index entry exists for partitioned tables
     expect(result.rowCount).toBe(1);
-    // The index should include tenant_id as the leading column
-    expect(result.rows[0].indexdef).toContain("tenant_id");
-    // The actual indexes live on the partitions
+    expect(result.rows[0].indexdef).toContain("(tenant_id, aggregate_name, aggregate_id, aggregate_version)");
+    expect(result.rows[0].indexdef).not.toContain("INCLUDE");
+    // The actual indexes live on the partitions; none copies the payload.
     const partitionIndexes = await pool.query(`
-      SELECT indexname
+      SELECT indexname, indexdef
       FROM pg_indexes
       WHERE schemaname = 'eventfabric'
         AND indexdef LIKE '%tenant_id%aggregate_name%aggregate_id%aggregate_version%'
-        AND indexdef LIKE '%INCLUDE%payload%'
     `);
     expect(partitionIndexes.rowCount).toBeGreaterThan(0);
+    expect(partitionIndexes.rows.filter((r: any) => /payload/i.test(r.indexdef))).toEqual([]);
+    const covering = await pool.query(`SELECT 1 FROM pg_indexes WHERE indexname = 'events_stream_covering_idx'`);
+    expect(covering.rowCount).toBe(0);
+  });
+
+  it("appends and loads an event over the btree entry limit on the partitioned table", async () => {
+    // Random hex barely compresses: a ~40 KB stored payload.
+    const big = Array.from({ length: 1250 }, () => Math.random().toString(16).slice(2, 34).padEnd(32, "0")).join("");
+    await uow().withTransaction(async (tx) => {
+      await store.append(tx, {
+        aggregateName: "BigPart",
+        aggregateId: "bp-1",
+        expectedAggregateVersion: 0,
+        events: [{ type: "Described", version: 1, description: big } as unknown as E],
+      });
+    });
+    const loaded = await uow().withTransaction((tx) =>
+      store.loadStream(tx, { aggregateName: "BigPart", aggregateId: "bp-1" })
+    );
+    expect(loaded).toHaveLength(1);
+    expect((loaded[0]!.payload as any).description).toBe(big);
   });
 });
 

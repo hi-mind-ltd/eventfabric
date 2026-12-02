@@ -21,11 +21,12 @@ const CORE_MIGRATIONS = [
   "009_per_tenant_projection_checkpoints",
   // 010-014 are owned by extension packages (@eventfabric/mediator-postgres,
   // @eventfabric/sagas-postgres); core resumed at 015. 017 is reserved for
-  // personal data (GDPR branch); 018 is owned by
-  // @eventfabric/mediator-postgres (next free: 020).
+  // personal data (GDPR branch); 018 and 020 are owned by
+  // @eventfabric/mediator-postgres (next free: 022).
   "015_event_hash_chain",
   "016_projection_dead_letters",
   "019_outbox_dead_letter_reason",
+  "021_stream_index_without_payload",
 ];
 
 const PARTITIONING_MIGRATION = "007_partitioning";
