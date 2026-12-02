@@ -1,5 +1,13 @@
 # @eventfabric/mediator-postgres
 
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [8cdda64]
+  - @eventfabric/mediator@0.4.2
+  - @eventfabric/postgres@0.4.2
+
 ## 0.4.1
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @eventfabric/postgres
 
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [7dc50a3]
+  - @eventfabric/core@0.4.2
+
 ## 0.4.1
 
 ### Patch Changes
